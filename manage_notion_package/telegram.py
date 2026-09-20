@@ -1,33 +1,122 @@
-import os
+import re
 from html import escape
-from dotenv import load_dotenv
 from datetime import datetime
-from .init import *
+from .init import datelist, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+from .logger import logger
 import requests
-load_dotenv()
 
-TELEGRAM_BOT_TOKEN: str = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID: str = os.environ.get("TELEGRAM_CHAT_ID", "")
+## TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID는 init.py에서 단일 소스로 관리
 TELEGRAM_API_URL: str = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
 TELEGRAM_TEXT_LIMIT: int = 4096
 PARSE_MODE: str = "HTML"
 
+## 리포트에서 사용하는 HTML 태그 (분할 시 보존 대상)
+_TAG_RE = re.compile(r"<(/?)(b|i|u|s|a|pre|code|blockquote)(?:\s[^>]*)?>", re.IGNORECASE)
 
-def send_message(text: str, parse_mode: str = PARSE_MODE) -> None:
-    """Telegram Bot API로 메시지를 전송한다."""
+
+def _post_message(text: str, parse_mode: str) -> None:
+    """Telegram sendMessage API 호출 (HTTP 오류 시 raise)."""
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
-        "text": text[:TELEGRAM_TEXT_LIMIT],
+        "text": text,
         "parse_mode": parse_mode,
     }
     response = requests.post(TELEGRAM_API_URL, json=payload, timeout=10)
     response.raise_for_status()
 
 
+def strip_tags(text: str) -> str:
+    """HTML 태그를 제거한 플레인 텍스트를 반환한다 (전송 실패 폴백용)."""
+    return _TAG_RE.sub("", text)
+
+
+def _send_chunk(text: str, parse_mode: str) -> None:
+    """조각 하나를 전송한다. HTML 파싱 400 실패 시 플레인 텍스트로 1회 재전송."""
+    try:
+        _post_message(text, parse_mode)
+    except requests.exceptions.HTTPError as e:
+        response = e.response
+        if parse_mode and response is not None and response.status_code == 400:
+            logger.warning(
+                f"Telegram 400 응답 (HTML 파싱 실패 추정) - 플레인 텍스트로 재전송: {response.text[:100]}"
+            )
+            _post_message(strip_tags(text)[:TELEGRAM_TEXT_LIMIT], parse_mode="")
+            return
+        raise
+
+
+def send_message(text: str, parse_mode: str = PARSE_MODE) -> None:
+    """Telegram Bot API로 메시지를 전송한다. 4096자 초과 시 태그 보존 분할 전송."""
+    for chunk in split_html_message(text):
+        _send_chunk(chunk, parse_mode)
+
+
 def send_message_with_time(text: str) -> None:
     """타임스탬프를 포함하여 Telegram 메시지를 전송한다."""
     datetime_format = datetime.today().strftime("%Y-%m-%d %H:%M")
     send_message(f"[{datetime_format}] {escape(text)}", parse_mode="")
+
+
+def _scan_tags(text: str, open_tags: list[str]) -> None:
+    """text 내 태그를 스캔해 열린 태그 스택을 갱신한다."""
+    for match in _TAG_RE.finditer(text):
+        tag = match.group(2).lower()
+        if match.group(1):  # 닫는 태그
+            if tag in open_tags:
+                open_tags.remove(tag)
+        else:
+            open_tags.append(tag)
+
+
+def split_html_message(text: str, limit: int = TELEGRAM_TEXT_LIMIT) -> list[str]:
+    """HTML 메시지를 limit 이하 조각으로 분할한다.
+
+    줄 단위로 나누며, 경계에서 열려 있는 태그(<blockquote> 등)는 조각 끝에 닫았다가
+    다음 조각 시작에 다시 열어 HTML 구조를 보존한다.
+    한 줄이 limit를 초과하는 경우(실질 발생하지 않음)는 경고 후 강제 분할한다.
+    """
+    if len(text) <= limit:
+        return [text]
+
+    chunks: list[str] = []
+    pending: list[str] = []   # 현재 조각의 줄들 (첫 원소는 재개 태그일 수 있음)
+    pending_len = 0
+    open_tags: list[str] = []  # 현재 지점에서 열린 태그
+
+    for line in text.split("\n"):
+        closing_len = sum(len(f"</{t}>") for t in open_tags)
+        line_len = len(line) + (1 if pending else 0)
+
+        ## 이 줄을 담으면 초과 → 현재 조각 확정(열린 태그 닫기)하고 새 조각 시작
+        if pending and pending_len + line_len + closing_len > limit:
+            closing = "".join(f"</{t}>" for t in reversed(open_tags))
+            chunks.append("\n".join(pending) + closing)
+            reopen = "".join(f"<{t}>" for t in open_tags)
+            pending = [reopen] if reopen else []
+            pending_len = len(reopen)
+            line_len = len(line) + (1 if pending else 0)
+
+        ## 재개 태그를 포함해도 한 줄이 안 들어가면 강제 분할 (최후 수단)
+        if pending_len + line_len + closing_len > limit:
+            available = limit - pending_len - closing_len - (1 if pending else 0)
+            if available > 0:
+                logger.warning("split_html_message: 한 줄이 길이 제한 초과 - 강제 분할 (HTML 보존 불가)")
+                line = line[:available]
+                line_len = len(line) + (1 if pending else 0)
+
+        if not pending:
+            pending = [line]
+            pending_len = len(line)
+        else:
+            pending.append(line)
+            pending_len += line_len
+        _scan_tags(line, open_tags)
+
+    if pending:
+        closing = "".join(f"</{t}>" for t in reversed(open_tags))
+        chunks.append("\n".join(pending) + closing)
+
+    return chunks
 
 
 ## 약 복용 현황을 등급별로 분류
@@ -38,15 +127,22 @@ def categorize_medicine_by_completion(medicine_pages):
 
     total_taken = 0
     total_possible = 0
+    skipped_count = 0
 
     for page in medicine_pages:
-        page_props = page["properties"]
-        title = page_props["이름"]["title"][0]["plain_text"]
+        page_props = page.get("properties", {})
 
-        # 달성 개수 계산
+        ## 제목 없는 페이지는 건너뜀 (achievement_tracker와 동일 패턴)
+        title_data = page_props.get("이름", {}).get("title", [])
+        if not title_data:
+            skipped_count += 1
+            continue
+        title = title_data[0].get("plain_text", "Unknown")
+
+        # 달성 개수 계산 (요일 프로퍼티 없으면 False 처리)
         check_count = 0
         for date in datelist:
-            if page_props[date]["checkbox"] == True:
+            if page_props.get(date, {}).get("checkbox", False):
                 check_count += 1
 
         # 목표 개수 가져오기 (없으면 기본값 7)
@@ -61,6 +157,9 @@ def categorize_medicine_by_completion(medicine_pages):
             good.append(title)
         else:
             need_improvement.append(title)
+
+    if skipped_count > 0:
+        logger.warning(f"제목 없는 약 페이지 {skipped_count}개 건너뜀")
 
     return {
         'perfect': perfect,
