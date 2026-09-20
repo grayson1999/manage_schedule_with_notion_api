@@ -9,6 +9,10 @@ PAST_DATABASE_ID = os.environ.get("PAST_DATABASE_ID")
 ACHIEVEMENT_DATABASE_ID = os.environ.get("ACHIEVEMENT_DATABASE_ID")
 MEDICINE_DATABASE_ID = os.environ.get("MEDICINE_DATABASE_ID")
 
+#telegram_keys
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
 headers = {
     "Authorization": "Bearer " + NOTION_TOKEN,
     "Content-Type": "application/json",
