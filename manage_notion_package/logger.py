@@ -1,14 +1,8 @@
 import logging
 from logging.handlers import RotatingFileHandler
 import requests
-import os
-from dotenv import load_dotenv
 from datetime import datetime
-
-load_dotenv()
-
-TELEGRAM_BOT_TOKEN: str = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID: str = os.environ.get("TELEGRAM_CHAT_ID", "")
+from .init import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
 
 class TelegramHandler(logging.Handler):
