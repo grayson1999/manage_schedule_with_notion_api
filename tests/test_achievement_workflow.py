@@ -2,7 +2,6 @@
 import json
 import unittest
 from unittest.mock import patch, MagicMock
-from datetime import datetime
 
 DATELIST = ["Mon", "Tue", "Wed", "Thur", "Fri", "Sat", "Sun"]
 
@@ -427,7 +426,7 @@ class TestEndToEndWorkflow(unittest.TestCase):
     @patch("manage_notion_package.notion_api.get_today_week_name", return_value="2월 셋째 주")
     def test_full_workflow(self, mock_week, mock_create):
         """실제 main_with_slack의 워크플로우를 시뮬레이션."""
-        from manage_notion_package import notion_api, achievement_tracker
+        from manage_notion_package import notion_api
         from manage_notion_package.achievement_tracker import (
             calculate_per_item_achievement,
             build_achievement_note,
@@ -445,7 +444,7 @@ class TestEndToEndWorkflow(unittest.TestCase):
         achievement_note = build_achievement_note(routine_items, medicine_items)
 
         # Step 2: 달성률 업데이트 (main_with_slack.py line 28)
-        res = notion_api.update_achievement_rate(achievement_pages, pages, achievement_note)
+        notion_api.update_achievement_rate(achievement_pages, pages, achievement_note)
 
         # 검증: create_page에 전달된 dict
         data_dict = mock_create.call_args[0][0]
