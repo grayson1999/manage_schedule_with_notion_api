@@ -4,7 +4,12 @@ import traceback
 import sys
 
 
-def main():
+def main(skip_achievement_record: bool = False):
+    """주간 워크플로우.
+
+    skip_achievement_record: 이번 주 달성률은 이미 기록됐는데 뒤 단계(백업·초기화)에서 멈춘 주를
+    다시 돌릴 때 True — 달성률 행을 또 만들지 않고 리포트용 값만 다시 계산한다.
+    """
     ##페이지 가져오기 (재시도 소진 시 예외 전파)
     try:
         past_pages = notion_api.get_pages(init.PAST_DATABASE_ID)
@@ -52,11 +57,15 @@ def main():
     if not routine_items:
         logger.warning("routine_items가 비어있습니다. 루틴 데이터를 확인하세요.")
 
-    ## 달성률 업데이트
+    ## 달성률 업데이트 (재실행이면 기록은 건너뛰고 리포트용 값만 계산)
     try:
-        res = notion_api.update_achievement_rate(achievement_pages, pages, achievement_note)
-        if res.status_code != 200:
-            raise Myerror.Achieve_update_error
+        if skip_achievement_record:
+            notion_api.ACHEVEMENT_RATE = notion_api.calc_achievement_rate(pages)
+            logger.info("달성률 기록 건너뜀 (이미 기록된 주 재실행)")
+        else:
+            res = notion_api.update_achievement_rate(achievement_pages, pages, achievement_note)
+            if res.status_code != 200:
+                raise Myerror.Achieve_update_error
 
     except Exception:
         err = traceback.format_exc()
@@ -118,4 +127,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(skip_achievement_record="--skip-achievement-record" in sys.argv[1:])

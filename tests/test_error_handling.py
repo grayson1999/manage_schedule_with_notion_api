@@ -434,6 +434,84 @@ class TestMainWorkflowPolicy(unittest.TestCase):
         mock_notion.move2pastdata.assert_not_called()
         mock_notion.reset_database.assert_not_called()
 
+    def test_skip_achievement_record_resumes_without_duplicate(self, mock_tracker, mock_notion, mock_week,
+                                                               mock_report, mock_send, mock_logger):
+        """재실행(--skip-achievement-record): 달성률 행은 다시 만들지 않고 백업·초기화·리포트만."""
+        self._mock_pages(mock_notion)
+        mock_tracker.calculate_per_item_achievement.return_value = []
+        mock_tracker.build_achievement_note.return_value = "note"
+        mock_notion.calc_achievement_rate.return_value = 0.5
+
+        import main_with_telegram
+        main_with_telegram.main(skip_achievement_record=True)
+
+        mock_notion.update_achievement_rate.assert_not_called()
+        mock_notion.calc_achievement_rate.assert_called_once_with(ROUTINE_PAGES)
+        mock_notion.move2pastdata.assert_called_once()
+        self.assertEqual(mock_notion.reset_database.call_count, 2)
+        mock_send.assert_called_once_with("리포트")
+
+
+class TestMove2PastDataConversion(unittest.TestCase):
+    """move2pastdata: 과거 DB에 있는 속성만, 다른 DB의 옵션 id 없이 옮긴다 (2026-12-07 '요일' 400 재발 방지)."""
+
+    TARGET = {"할일": "title", "Mon": "checkbox", "분류": "select", "요일": "multi_select",
+              "달성 목표(횟수)": "number", "완료 여부": "formula"}
+
+    @staticmethod
+    def _page(**extra):
+        props = {
+            "할일": {"type": "title", "title": [{"plain_text": "위고비 ", "text": {"content": "위고비 "}},
+                                              {"plain_text": "투약", "text": {"content": "투약"}}]},
+            "Mon": {"type": "checkbox", "checkbox": True},
+            "분류": {"type": "select", "select": {"id": "src-id", "name": "다이어트", "color": "red"}},
+            "요일": {"type": "multi_select", "multi_select": [{"id": "src-opt", "name": "일", "color": "default"}]},
+            "달성 목표(횟수)": {"type": "number", "number": 1},
+            "완료 여부": {"type": "formula", "formula": {"type": "boolean", "boolean": False}},
+        }
+        props.update(extra)
+        return {"id": "p1", "properties": props}
+
+    @patch.object(notion_api, "logger")
+    def test_multi_select_and_select_copied_by_name(self, mock_logger):
+        [data] = notion_api.convert_pages_for_create([self._page()], self.TARGET)
+        props = data["properties"]
+        self.assertEqual(props["요일"], {"multi_select": [{"name": "일"}]})
+        self.assertEqual(props["분류"], {"select": {"name": "다이어트"}})
+        self.assertEqual(props["할일"], {"title": [{"text": {"content": "위고비 투약"}}]})
+        self.assertNotIn("완료 여부", props)
+
+    @patch.object(notion_api, "logger")
+    def test_property_missing_in_past_db_is_skipped(self, mock_logger):
+        page = self._page(**{"같이 안 먹음": {"type": "relation", "relation": [{"id": "r1"}]}})
+        target = {k: v for k, v in self.TARGET.items() if k != "요일"}
+        [data] = notion_api.convert_pages_for_create([page], target)
+        self.assertNotIn("요일", data["properties"])
+        self.assertNotIn("같이 안 먹음", data["properties"])
+        mock_logger.warning.assert_called_once()
+
+    @patch.object(notion_api, "logger")
+    def test_type_mismatch_is_skipped(self, mock_logger):
+        target = dict(self.TARGET, 요일="rich_text")
+        [data] = notion_api.convert_pages_for_create([self._page()], target)
+        self.assertNotIn("요일", data["properties"])
+
+    @patch.object(notion_api, "logger")
+    def test_empty_select_becomes_none(self, mock_logger):
+        page = self._page(분류={"type": "select", "select": None}, 요일={"type": "multi_select", "multi_select": []})
+        [data] = notion_api.convert_pages_for_create([page], self.TARGET)
+        self.assertEqual(data["properties"]["분류"], {"select": None})
+        self.assertEqual(data["properties"]["요일"], {"multi_select": []})
+
+    @patch.object(notion_api, "create_page")
+    @patch.object(notion_api, "get_database_properties")
+    @patch.object(notion_api, "logger")
+    def test_move2pastdata_reads_target_schema(self, mock_logger, mock_schema, mock_create):
+        mock_schema.return_value = self.TARGET
+        notion_api.move2pastdata([self._page(), self._page()])
+        mock_schema.assert_called_once_with(notion_api.PAST_DATABASE_ID)
+        self.assertEqual(mock_create.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
